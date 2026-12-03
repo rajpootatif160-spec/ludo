@@ -88,15 +88,28 @@ function setupAI() {
   };
 }
 function setupLocal() {
-  teardown(); app.replaceChildren(topbar()); let n = 2;
-  app.append(h(`<div class="home"><div class="card"><h2 style="margin:0 0 4px">Pass &amp; Play</h2><p class="net" style="text-align:left">Share one device. Players take turns in color order.</p>
-  <div class="lbl">Players</div>${seg('sn', [[2, '2'], [3, '3'], [4, '4']], 2)}
-  <button class="btn g" id="go" style="margin-top:20px">Start game</button><button class="btn sec" id="bk" style="margin-bottom:0">Back</button></div></div>`));
-  bindSeg('sn', (v) => n = +v); $('#bk').onclick = goHome;
+  teardown(); app.replaceChildren(topbar());
+  const kinds = ['human', 'none', 'human', 'none']; // default 2 humans (Red + Yellow)
+  app.append(h(`<div class="home"><div class="card"><h2 style="margin:0 0 4px">Pass &amp; Play</h2><p class="net" style="text-align:left">Share one device, or mix in bots. Set each color to Human, Bot, or Off.</p>
+  <div class="lbl">Quick setup</div>${seg('sn', [[2, '2 humans'], [3, '3 humans'], [4, '4 humans']], 2)}
+  <div class="lbl">Seats</div><div class="seats" id="lseats"></div>
+  <label class="chk"><input type="checkbox" id="fill"> Fill empty seats with bots</label>
+  <button class="btn g" id="go" style="margin-top:16px">Start game</button><button class="btn sec" id="bk" style="margin-bottom:0">Back</button></div></div>`));
+  const paint = () => {
+    $('#lseats').innerHTML = [0, 1, 2, 3].map((c) => `<div class="seat" data-c="${c}"><span class="dot" style="background:${HEX[c]}"></span><span class="nm">${NAMES[c]}</span><div class="kseg" data-c="${c}">${[['human', 'Human'], ['bot', 'Bot'], ['none', 'Off']].map(([k, l]) => `<button type="button" data-k="${k}" class="${kinds[c] === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`).join('');
+    $('#lseats').querySelectorAll('.kseg button').forEach((b) => b.onclick = () => { kinds[+b.parentElement.dataset.c] = b.dataset.k; if (b.dataset.k !== 'none') $('#fill').checked = false; paint(); sfx.click(); });
+  };
+  paint();
+  const applyN = (n) => { const act = { 2: [0, 2], 3: [0, 1, 2], 4: [0, 1, 2, 3] }[+n]; for (let c = 0; c < 4; c++) kinds[c] = act.includes(c) ? 'human' : ($('#fill').checked ? 'bot' : 'none'); paint(); };
+  bindSeg('sn', applyN);
+  $('#fill').onchange = () => { for (let c = 0; c < 4; c++) if (kinds[c] !== 'human') kinds[c] = $('#fill').checked ? 'bot' : 'none'; paint(); };
+  $('#bk').onclick = goHome;
   $('#go').onclick = () => {
-    const act = { 2: [0, 2], 3: [0, 1, 2], 4: [0, 1, 2, 3] }[n];
-    const seats = [0, 1, 2, 3].map((c) => act.includes(c) ? { type: 'human', name: NAMES[c] } : { type: 'none' });
-    startGame({ mode: 'local', seats, mine: act });
+    const seats = kinds.map((k, c) => k === 'human' ? { type: 'human', name: NAMES[c] } : k === 'bot' ? { type: 'bot', name: 'Bot ' + NAMES[c] } : { type: 'none' });
+    const mine = seats.map((s, i) => s.type === 'human' ? i : -1).filter((i) => i >= 0);
+    if (seats.filter((s) => s.type !== 'none').length < 2) return toast('Need at least 2 players');
+    if (!mine.length) return toast('Need at least one human player');
+    startGame({ mode: mine.length === 1 ? 'ai' : 'local', seats, mine });
   };
 }
 
@@ -106,7 +119,7 @@ function startGame({ mode, seats, mine, level = 1, role = null, state = null, yo
   teardown0();
   const active = seats.map((s, i) => s.type !== 'none' ? i : -1).filter((i) => i >= 0);
   const st = state || E.newGame(active);
-  G = { mode, seats, mine: new Set(mine), level, role, state: st, shown: E.clone(st), disp: E.clone(st.tokens), ov: new Map(), pending: 0, chain: Promise.resolve(), diceVal: 0, rot: [[0, 0], [0, 0], [0, 0], [0, 0]], last: [1, 1, 1, 1], recorded: false, you, ended: false, fx: [], bonus: false, lastProg: Date.now(), forced: [] };
+  G = { mode, seats, mine: new Set(mine), level, role, state: st, shown: E.clone(st), disp: E.clone(st.tokens), ov: new Map(), pending: 0, chain: Promise.resolve(), diceVal: 0, rot: [[0, 0], [0, 0], [0, 0], [0, 0]], last: [1, 1, 1, 1], recorded: false, you, ended: false, fx: [], bonus: false, lastProg: Date.now(), forced: [], queuedRoll: false };
   if (net) G.net = net;
   buildGameUI(); startRender(); refreshUI(); drive(); watchdog(G);
 }
@@ -114,7 +127,7 @@ function teardown0() { timers.forEach(clearTimeout); timers = []; if (raf) cance
 
 function authApply(action) {
   const g = G; if (!g || g.state.over) return false; const s = g.state;
-  if (action.t === 'roll') { if (s.phase !== 'roll') return false; const v = g.forced?.length ? g.forced.shift() : 1 + Math.floor(Math.random() * 6); publish(E.roll(s, v)); return true; }
+  if (action.t === 'roll') { if (s.phase !== 'roll') return false; const v = (g.forced?.length && window.__LUDO_TEST) ? g.forced.shift() : E.rollDie(); publish(E.roll(s, v)); return true; }
   if (action.t === 'move') { if (s.phase !== 'move') return false; const ev = E.move(s, action.tok); if (!ev.length) return false; publish(ev); return true; }
   return false;
 }
@@ -125,12 +138,24 @@ function publish(ev) {
 }
 function enqueue(ev, st) {
   const g = G; g.pending++; g.state = g.role === 'guest' ? st : g.state; g.latest = st;
-  g.chain = g.chain.then(() => play(g, ev, st)).catch(() => { }).then(() => { g.pending--; if (G === g) { refreshUI(); if (isAuth()) drive(); } });
+  g.chain = g.chain.then(() => play(g, ev, st)).catch(() => { }).then(() => {
+    g.pending--;
+    if (G !== g) return;
+    refreshUI();
+    if (g.queuedRoll && g.state.phase === 'roll' && !g.state.over && g.mine.has(g.state.turn) && g.seats[g.state.turn].type === 'human') {
+      g.queuedRoll = false; if (isAuth()) authApply({ t: 'roll' }); else if (net?.conn?.open) net.conn.send({ t: 'act', a: { t: 'roll' } });
+    } else if (isAuth()) drive();
+  });
 }
 function act(a) { // user action from this client
   if (!G || G.ended) return; unlock();
+  if (G.pending) {
+    // Player often taps the dice for a bonus roll while the token is still hopping after a 6/capture/home.
+    if (a.t === 'roll' && G.state.phase === 'roll' && !G.state.over && G.mine.has(G.state.turn) && G.seats[G.state.turn].type === 'human') G.queuedRoll = true;
+    return;
+  }
   if (G.role === 'guest') { if (net?.conn?.open) net.conn.send({ t: 'act', a }); return; }
-  if (G.pending) return; authApply(a);
+  authApply(a);
 }
 function drive() {
   const g = G; if (!g || g.pending || g.ended || !isAuth()) return;
@@ -210,18 +235,38 @@ function watchdog(g) {
 /* ---------------------------------------------------------------- dice */
 const PIPS = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
 const FACE = { 1: [0, 0], 6: [0, 180], 3: [0, -90], 4: [0, 90], 2: [-90, 0], 5: [90, 0] };
-function diceHTML() { return `<div class="cube" id="cube">${[1, 2, 3, 4, 5, 6].map((f) => `<div class="face f${f}">${Array.from({ length: 9 }, (_, i) => `<i class="${PIPS[f].includes(i) ? 'on' : ''}"></i>`).join('')}</div>`).join('')}</div>`; }
-function setCube(v, col) { const c = $(`#dice${col} .cube`); if (!c) return; const [x, y] = FACE[v]; const r = G.rot[col]; c.style.transform = `rotateX(${r[0] + x}deg) rotateY(${r[1] + y}deg)`; }
+function diceHTML() { return `<div class="spin"><div class="cube" data-face="1">${[1, 2, 3, 4, 5, 6].map((f) => `<div class="face f${f}">${Array.from({ length: 9 }, (_, i) => `<i class="${PIPS[f].includes(i) ? 'on' : ''}"></i>`).join('')}</div>`).join('')}</div></div>`; }
+function faceXform(v, spinX = 0, spinY = 0) { const [x, y] = FACE[v]; return `rotateX(${spinX + x}deg) rotateY(${spinY + y}deg)`; }
+function setCube(v, col) { const c = $(`#dice${col} .cube`); if (!c) return; c.style.transform = faceXform(v); c.dataset.face = String(v); }
+function visibleFace(el) {
+  if (!el) return 0;
+  const m = new DOMMatrix(getComputedStyle(el).transform);
+  // CSS: +Z towards the viewer, +Y down. Face local normals after the cube transform; pick the one pointing at the camera (max m * n · [0,0,1]).
+  const faces = { 1: [0, 0, 1], 6: [0, 0, -1], 3: [1, 0, 0], 4: [-1, 0, 0], 2: [0, -1, 0], 5: [0, 1, 0] };
+  let best = 0, z = -1e9;
+  for (const [f, n] of Object.entries(faces)) { const t = m.transformPoint(new DOMPoint(n[0], n[1], n[2], 0)); if (t.z > z) { z = t.z; best = +f; } }
+  return best;
+}
 async function rollDice(g, v, col) {
   g.diceVal = v; g.last[col] = v; sfx.dice(); g.lastProg = Date.now();
-  const c = $(`#dice${col} .cube`), hold = $(`#dice${col}`); if (!c) return;
-  const [x, y] = FACE[v]; const r0 = g.rot[col][0], r1 = g.rot[col][1]; g.rot[col] = [r0 + 720, r1 + 720];
-  const fin = `rotateX(${g.rot[col][0] + x}deg) rotateY(${g.rot[col][1] + y}deg)`;
+  const c = $(`#dice${col} .cube`), hold = $(`#dice${col}`), spin = $(`#dice${col} .spin`); if (!c) return;
+  c.getAnimations().forEach((a) => a.cancel()); spin?.getAnimations().forEach((a) => a.cancel()); hold.getAnimations().forEach((a) => a.cancel());
+  const fin = faceXform(v);
+  c.dataset.face = String(v);
   if (SPEED < 0.1) { c.style.transform = fin; return; }
-  const cur = c.style.transform || 'rotateX(0deg) rotateY(0deg)';
-  c.animate([{ transform: cur }, { transform: `rotateX(${r0 + x + 300}deg) rotateY(${r1 + y + 220}deg) rotateZ(110deg)`, offset: 0.3 }, { transform: `rotateX(${r0 + x + 560}deg) rotateY(${r1 + y + 500}deg) rotateZ(-70deg)`, offset: 0.65 }, { transform: fin }], { duration: 950, easing: 'ease-out' });
-  hold.animate([{ transform: 'translateY(0) scale(1)' }, { transform: 'translateY(-34px) scale(1.25) rotate(8deg)', offset: 0.28 }, { transform: 'translateY(0) scale(1)', offset: 0.5 }, { transform: 'translateY(-14px) scale(1.1) rotate(-5deg)', offset: 0.7 }, { transform: 'translateY(0) scale(1)', offset: 0.85 }, { transform: 'translateY(-4px)', offset: 0.93 }, { transform: 'translateY(0)' }], { duration: 950 });
-  c.style.transform = fin; await sleep(1000);
+  const cur = getComputedStyle(c).transform;
+  const spinX = 360 + Math.round(Math.random() * 2) * 360, spinY = 360 + Math.round(Math.random() * 2) * 360;
+  const anim = c.animate([
+    { transform: cur },
+    { transform: `rotateX(${spinX * 0.4 + 80}deg) rotateY(${spinY * 0.35 - 50}deg) rotateZ(80deg)`, offset: 0.35 },
+    { transform: `rotateX(${spinX * 0.75 - 40}deg) rotateY(${spinY * 0.7 + 110}deg) rotateZ(-55deg)`, offset: 0.7 },
+    { transform: faceXform(v, spinX, spinY), offset: 0.92 },
+    { transform: fin }
+  ], { duration: 900, easing: 'cubic-bezier(.2,.7,.2,1)', fill: 'forwards' });
+  (spin || hold).animate([{ transform: 'translateY(0) scale(1)' }, { transform: 'translateY(-28px) scale(1.18)', offset: 0.3 }, { transform: 'translateY(0) scale(1)', offset: 0.55 }, { transform: 'translateY(-10px) scale(1.06)', offset: 0.75 }, { transform: 'translateY(0) scale(1)' }], { duration: 900 });
+  await anim.finished.catch(() => { });
+  c.style.transform = fin; anim.cancel();
+  await sleep(80);
 }
 
 /* ---------------------------------------------------------------- UI */
@@ -230,11 +275,22 @@ function buildGameUI() {
   app.replaceChildren(topbar(true));
   app.append(h(`<div class="arena">${[0, 1, 2, 3].map((c) => `<div class="pcard c${c} ${G.state.active.includes(c) ? '' : 'off'}" id="pc${c}" style="--c:${HEX[c]};--d:${DARK[c]}"><div class="av">${G.seats[c].type === 'bot' ? '🤖' : AV[c]}</div><div class="pi"><div class="pn"></div><div class="ph"></div><div class="pips"><i></i><i></i><i></i><i></i></div></div><div class="slot"><div class="diceholder idle" id="dice${c}" data-c="${c}">${diceHTML()}</div></div></div>`).join('')}
   <div class="boardwrap"><canvas id="cv"></canvas></div></div>`));
-  $('#cv').addEventListener('pointerdown', onBoardTap); document.querySelectorAll('.diceholder').forEach((d) => d.onclick = onDiceTap);
+  $('#cv').addEventListener('pointerdown', onBoardTap);
+  document.querySelectorAll('.diceholder, .pcard').forEach((el) => {
+    el.addEventListener('pointerdown', onDicePointer, { passive: false });
+  });
   new ResizeObserver(() => sizeCanvas()).observe($('.boardwrap')); sizeCanvas(); [0, 1, 2, 3].forEach((c) => setCube(1, c));
 }
 function myTurn(s = G.shown) { return G && !G.ended && G.mine.has(s.turn) && G.seats[s.turn].type === 'human' && !G.pending; }
-function onDiceTap() { if (G && myTurn() && G.shown.phase === 'roll') act({ t: 'roll' }); }
+function onDicePointer(ev) {
+  if (ev.button && ev.button !== 0) return;
+  // The card is also a roll target; don't steal token-area clicks or UI buttons.
+  if (ev.target.closest('.icon, a, button') && !ev.target.closest('.diceholder')) return;
+  const can = G && !G.ended && (myTurn() && G.shown.phase === 'roll' || (G.pending && G.state.phase === 'roll' && G.mine.has(G.state.turn) && G.seats[G.state.turn].type === 'human'));
+  if (!can) return;
+  ev.preventDefault(); ev.stopPropagation();
+  act({ t: 'roll' });
+}
 function refreshUI(rollingNow) {
   if (!G) return; const s = G.shown; if (!$('#dice0')) return;
   const mine = myTurn(s);
@@ -249,7 +305,7 @@ function refreshUI(rollingNow) {
       const bonus = G.bonus || (s.phase === 'roll' && s.sixes > 0);
       if (G.pending || rollingNow) msg = 'Rolling…';
       else if (mine && s.phase === 'roll') msg = bonus ? '🎲 Roll again!' : '👆 Tap the dice!';
-      else if (mine && s.phase === 'move') msg = 'Pick a token';
+      else if (mine && s.phase === 'move') msg = `Rolled ${s.dice} — pick a token`;
       else msg = bonus && s.phase === 'roll' ? 'Rolls again…' : 'Thinking…';
     }
     el.querySelector('.ph').textContent = msg;
@@ -533,7 +589,7 @@ function guestMsg(m) {
 
 /* ---------------------------------------------------------------- boot + test hooks */
 window.__ludo = {
-  game: () => G, force: (a) => { G.forced = [...a]; }, state: () => G && G.state, shown: () => G && G.shown, setSpeed: (v) => { SPEED = v; }, legalPositions, net: () => net,
+  game: () => G, force: (a) => { if (window.__LUDO_TEST) G.forced = [...a]; }, state: () => G && G.state, shown: () => G && G.shown, setSpeed: (v) => { SPEED = v; }, legalPositions, net: () => net, rollDie: E.rollDie, visibleFace, async uiRoll(col = 0) { const v = E.rollDie(); const g = G; await rollDice(g, v, col); const el = document.querySelector(`#dice${col} .cube`); return { value: v, data: +el.dataset.face, visible: visibleFace(el) }; }, faceOf: (c) => { const el = document.querySelector(`#dice${c} .cube`); return { data: el && +el.dataset.face, visible: visibleFace(el) }; },
   startAuto(n = 4, fast = true, level = 1) { if (fast) SPEED = 0.003; const act = { 2: [0, 2], 3: [0, 1, 2], 4: [0, 1, 2, 3] }[n]; startGame({ mode: 'ai', seats: [0, 1, 2, 3].map((c) => act.includes(c) ? { type: 'bot', name: 'Bot ' + NAMES[c] } : { type: 'none' }), mine: [], level }); },
   lobbySeats: () => net?.seats, engine: E,
 };

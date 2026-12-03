@@ -26,7 +26,7 @@ if (!ONLY || ONLY === 'bonus') {
   const ready = (ms = 30000) => p.waitForFunction(() => { const g = __ludo.game(); const s = g.shown; return !g.pending && g.mine.has(s.turn) && s.phase === 'roll' && document.querySelector('.pcard.turn .diceholder')?.classList.contains('ready'); }, null, { timeout: ms });
   const info = () => p.evaluate(() => { const s = __ludo.state(); return { turn: s.turn, phase: s.phase, sixes: s.sixes, dice: s.dice, red: s.tokens[0], status: document.querySelector('.pcard.turn .ph')?.textContent }; });
   await p.goto(URL); await p.waitForSelector('#mAI'); await p.click('#mAI'); await p.click('#go'); await p.waitForSelector('#cv');
-  await p.evaluate(() => { __ludo.setSpeed(0.2); __ludo.force([6, 6, 6]); });
+  await p.evaluate(() => { window.__LUDO_TEST = true; __ludo.setSpeed(0.2); __ludo.force([6, 6, 6]); });
   await ready(); await p.click('.pcard.turn .diceholder', { force: true });                          // roll #1 = 6 (all in base -> auto move)
   await ready(); const a1 = await info();
   ok('after a 6 + move, dice is clickable again and says "Roll again!"', a1.turn === 0 && a1.red.includes(1) && /Roll again/.test(a1.status), JSON.stringify(a1));
@@ -42,7 +42,7 @@ if (!ONLY || ONLY === 'bonus') {
   ok('dice becomes clickable again on the next human turn after triple six', a3.turn === 0 && a3.phase === 'roll', JSON.stringify(a3));
   // no valid move: fresh game, forced 3 with everything in base
   await p.reload(); await p.waitForSelector('#mAI'); await p.click('#mAI'); await p.click('#go'); await p.waitForSelector('#cv');
-  await p.evaluate(() => { __ludo.setSpeed(0.2); __ludo.force([3]); });
+  await p.evaluate(() => { window.__LUDO_TEST = true; __ludo.setSpeed(0.2); __ludo.force([3]); });
   await ready(); await p.click('.pcard.turn .diceholder', { force: true });
   await p.waitForFunction(() => __ludo.state().turn !== 0, null, { timeout: 15000 }); await ready(60000);
   ok('no-valid-move roll passes the turn and dice recovers', (await info()).turn === 0);
@@ -114,6 +114,99 @@ if (!ONLY || ONLY === 'online') {
   await g.close(); await h.waitForFunction(() => __ludo.game().seats[2].type === 'bot', null, { timeout: 20000 }).catch(() => { }); await h.waitForTimeout(500);
   const seat2 = await h.evaluate(() => __ludo.game().seats[2].type); ok('guest disconnect handled: seat taken over by bot', seat2 === 'bot', seat2);
   await c1.close();
+}
+/* 4. 30 consecutive UI rolls: varied faces matching the rolled value */
+if (!ONLY || ONLY === 'dice') {
+  const ctx = await b.newContext({ viewport: { width: 1000, height: 800 } }); const p = await ctx.newPage(); watch(p, 'dice30');
+  await p.goto(URL); await p.waitForSelector('#mAI'); await p.click('#mAI'); await p.click('#go'); await p.waitForSelector('#cv');
+  const rows = await p.evaluate(async () => { __ludo.setSpeed(0.08); const out = []; for (let i = 0; i < 30; i++) out.push(await __ludo.uiRoll(0)); return out; });
+  const vals = rows.map((r) => r.value);
+  const mismatch = rows.filter((r) => r.value !== r.data || r.value !== r.visible);
+  ok('30 UI rolls: every shown face equals the rolled value', mismatch.length === 0, mismatch.length ? JSON.stringify(mismatch.slice(0, 8)) : 'all 30 match');
+  ok('30 UI rolls: faces are varied (at least 4 distinct)', new Set(vals).size >= 4, 'values=' + vals.join(',') + ' distinct=' + new Set(vals).size);
+  const long = vals.reduce((a, v, i, arr) => { const s = (i && v === arr[i - 1]) ? a.s + 1 : 1; return s > a.m ? { s, m: s } : { s, m: a.m }; }, { s: 1, m: 1 }).m;
+  ok('30 UI rolls: no absurd same-value streak', long <= 8, 'longest=' + long);
+  log('30 UI rolls', JSON.stringify(rows));
+  await ctx.close();
+}
+/* 5. Pass & Play: fill empty seats with bots (2 humans + 2 bots) */
+if (!ONLY || ONLY === 'local') {
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }); const p = await ctx.newPage(); watch(p, 'local');
+  await p.goto(URL); await p.waitForSelector('#mLocal'); await p.click('#mLocal');
+  await p.waitForSelector('#lseats'); await p.screenshot({ path: SHOTS + '07-pass-and-play-setup.png' });
+  ok('pass-and-play setup shows per-seat Human/Bot/Off', await p.locator('.kseg').count() === 4);
+  await p.check('#fill');
+  const kinds = await p.evaluate(() => [...document.querySelectorAll('.seat .kseg')].map((s) => s.querySelector('button.on').dataset.k));
+  ok('checking fill sets empty seats to bot (human, bot, human, bot)', kinds.join() === 'human,bot,human,bot', kinds.join());
+  await p.click('#go'); await p.waitForSelector('#cv');
+  const seats = await p.evaluate(() => __ludo.game().seats.map((s) => s.type));
+  ok('started 4-player game with 2 humans and 2 bots', seats.join() === 'human,bot,human,bot', seats.join());
+  await p.evaluate(() => __ludo.setSpeed(0.08));
+  // play red's opening turn(s) so the green bot can go
+  for (let i = 0; i < 40; i++) {
+    const st = await p.evaluate(() => { const g = __ludo.game(), s = g.shown; return { turn: s.turn, ph: s.phase, pend: g.pending, typ: g.seats[s.turn].type }; });
+    if (st.typ === 'bot' && !st.pend) break;
+    if (st.typ === 'human' && !st.pend && st.ph === 'roll') await p.click('.pcard.turn .diceholder', { force: true });
+    else if (st.typ === 'human' && !st.pend && st.ph === 'move') { const pos = await p.evaluate(() => __ludo.legalPositions()); if (pos.length) await p.mouse.click(pos[0].x, pos[0].y); }
+    await p.waitForTimeout(80);
+  }
+  await p.waitForFunction(() => __ludo.state().moves >= 1 && (__ludo.state().turn === 1 || __ludo.game().seats[__ludo.state().turn].type === 'bot' || __ludo.state().tokens[1].some((x) => x > 0) || __ludo.state().moves >= 3), null, { timeout: 20000 });
+  const ev = await p.evaluate(() => ({ turn: __ludo.state().turn, typ: __ludo.game().seats[__ludo.state().turn].type, moves: __ludo.state().moves }));
+  ok('bot takes a turn in mixed pass-and-play', ev.moves >= 1 && (ev.typ === 'bot' || ev.turn === 1 || ev.moves >= 2), JSON.stringify(ev));
+  await ctx.close();
+}
+/* 6. Natural 6 + bonus roll, phone viewport, real touch (no forced dice) */
+if (!ONLY || ONLY === 'six') {
+  const runSix = async (label, start) => {
+    const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+    const p = await ctx.newPage(); watch(p, 'six-' + label);
+    await p.goto(URL); await p.waitForSelector('#mAI');
+    await start(p);
+    await p.waitForSelector('#cv');
+    const tapDice = async () => {
+      const r = await p.evaluate(() => { const d = document.querySelector('.pcard.turn .diceholder') || document.querySelector('.pcard.turn'); const b = d.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; });
+      await p.touchscreen.tap(r.x, r.y);
+    };
+    const tapTok = async () => { const pos = await p.evaluate(() => __ludo.legalPositions()); if (pos.length) await p.touchscreen.tap(pos[0].x, pos[0].y); return pos.length; };
+    const waitIdle = async (ms = 20000) => p.waitForFunction(() => !__ludo.game().pending, null, { timeout: ms }).catch(() => { });
+    const snap = () => p.evaluate(() => { const g = __ludo.game(), st = g.state, d = document.querySelector('#dice' + st.turn); return { pending: g.pending, shown: g.shown.phase, stPhase: st.phase, turn: st.turn, dice: st.dice, sixes: st.sixes, moves: st.moves, ready: !!d?.classList.contains('ready'), status: document.querySelector('.pcard.turn .ph')?.textContent, tokens: st.tokens[st.turn] }; });
+    let got = null;
+    for (let i = 0; i < 160 && !got; i++) {
+      await waitIdle();
+      const st = await p.evaluate(() => { const g = __ludo.game(), s = g.shown; return { human: g.seats[s.turn]?.type === 'human' && g.mine.has(s.turn), ph: s.phase, turn: s.turn }; });
+      if (st.human && st.ph === 'roll') {
+        const moves0 = (await snap()).moves;
+        await tapDice();
+        await p.waitForFunction(m => __ludo.state().moves > m, moves0, { timeout: 8000 }).catch(() => { });
+        await waitIdle(); // wait until the dice animation is done before reading the roll
+        const rolled = await snap();
+        if (rolled.dice === 6 && rolled.turn === st.turn) {
+          const who = rolled.turn, movesAtSix = rolled.moves;
+          // If a token must be chosen, tap one; if auto-move is coming, that's fine too.
+          if (rolled.stPhase === 'move') {
+            const n = await tapTok();
+            if (!n) await p.waitForTimeout(700); // auto-move
+          }
+          // Bonus-roll tap: first immediately (may queue mid-hop), then once the prompt is ready if needed.
+          await tapDice();
+          await waitIdle(25000);
+          await p.waitForFunction(w => !__ludo.game().pending && (__ludo.state().turn !== w || __ludo.state().phase === 'roll' || __ludo.state().moves >= 0), who, { timeout: 15000 }).catch(() => { });
+          let a = await snap();
+          if (a.turn === who && a.stPhase === 'roll' && a.moves === movesAtSix) { await tapDice(); await waitIdle(15000); a = await snap(); }
+          got = { rolled, after: a, movesAtSix, who };
+          break;
+        }
+        if (rolled.stPhase === 'move' || rolled.shown === 'move') { await tapTok(); await waitIdle(); }
+      } else if (st.human && st.ph === 'move') { await tapTok(); await waitIdle(); }
+      else await p.waitForTimeout(100);
+    }
+    ok(label + ': got a natural 6 and kept the turn', !!(got && got.rolled.dice === 6), JSON.stringify(got && got.rolled));
+    const rolledAgain = got && got.after.moves > got.movesAtSix;
+    ok(label + ': after a 6, a real touch on the dice produces a new roll', rolledAgain, got ? JSON.stringify({ movesAtSix: got.movesAtSix, after: got.after }) : 'no 6 in time');
+    await ctx.close();
+  };
+  await runSix('vs-bots', async (p) => { await p.tap('#mAI'); await p.tap('#go'); });
+  await runSix('pass-and-play', async (p) => { await p.tap('#mLocal'); await p.tap('#go'); });
 }
 ok('no console/page errors across all runs', errs.length === 0, JSON.stringify(errs));
 await b.close(); log(fails ? 'FAILED ' + fails : 'ALL PASSED'); process.exit(fails ? 1 : 0);

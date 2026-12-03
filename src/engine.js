@@ -44,6 +44,16 @@ export function cellOf(c, p, tok = 0) {
 }
 export const isSafeProgress = (c, p) => p >= 1 && p <= 51 && SAFE_ABS.has(absIndex(c, p));
 
+/** Uniform 1–6 using crypto rejection sampling (falls back to Math.random). */
+export function rollDie(rng) {
+  if (rng) return 1 + Math.floor(rng() * 6);
+  try {
+    const buf = new Uint32Array(1), max = 0x100000000 - (0x100000000 % 6);
+    do { crypto.getRandomValues(buf); } while (buf[0] >= max);
+    return 1 + buf[0] % 6;
+  } catch { return 1 + Math.floor(Math.random() * 6); }
+}
+
 export function newGame(active, first) {
   return { active: [...active], tokens: [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], turn: first ?? active[0], phase: 'roll', dice: 0, sixes: 0, rank: [], over: false, moves: 0 };
 }
