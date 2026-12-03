@@ -18,3 +18,7 @@ npm run test:rules                       # engine rules tests
 URL=http://localhost:4190/ node tests/e2e.mjs   # headless Playwright (serve dist on :4190)
 ```
 `src/engine.js` is the pure rules/AI, `src/main.js` UI + networking.
+
+## Credits
+- Sound effects (token steps, dice clacks, capture, coin/home, match/bonus, UI click) are layered samples from Kenney's starter kits ([City Builder](https://github.com/KenneyNL/Starter-Kit-City-Builder), [3D Platformer](https://github.com/KenneyNL/Starter-Kit-3D-Platformer), [Match 3](https://github.com/KenneyNL/Starter-Kit-Match-3)). Kenney's sound effects are CC0 (public domain); the kit repositories are MIT licensed. Files live in `public/sfx/`. Dice shake, win fanfare and the optional ambient music are synthesized with WebAudio.
+- Font: [Fredoka](https://fonts.google.com/specimen/Fredoka) via `@fontsource/fredoka` (SIL Open Font License), bundled locally.

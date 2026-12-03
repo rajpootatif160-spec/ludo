@@ -20,8 +20,36 @@ if (ONLY === 'live') {
   await b.close(); process.exit(fails ? 1 : 0);
 }
 
+/* 0. bonus-turn / dice-never-stuck test with REAL clicks and forced dice */
+if (!ONLY || ONLY === 'bonus') {
+  const ctx = await b.newContext({ viewport: { width: 1000, height: 820 } }); const p = await ctx.newPage(); watch(p, 'bonus');
+  const ready = (ms = 30000) => p.waitForFunction(() => { const g = __ludo.game(); const s = g.shown; return !g.pending && g.mine.has(s.turn) && s.phase === 'roll' && document.querySelector('.pcard.turn .diceholder')?.classList.contains('ready'); }, null, { timeout: ms });
+  const info = () => p.evaluate(() => { const s = __ludo.state(); return { turn: s.turn, phase: s.phase, sixes: s.sixes, dice: s.dice, red: s.tokens[0], status: document.querySelector('.pcard.turn .ph')?.textContent }; });
+  await p.goto(URL); await p.waitForSelector('#mAI'); await p.click('#mAI'); await p.click('#go'); await p.waitForSelector('#cv');
+  await p.evaluate(() => { __ludo.setSpeed(0.2); __ludo.force([6, 6, 6]); });
+  await ready(); await p.click('.pcard.turn .diceholder', { force: true });                          // roll #1 = 6 (all in base -> auto move)
+  await ready(); const a1 = await info();
+  ok('after a 6 + move, dice is clickable again and says "Roll again!"', a1.turn === 0 && a1.red.includes(1) && /Roll again/.test(a1.status), JSON.stringify(a1));
+  await p.click('.pcard.turn .diceholder', { force: true });                                          // roll #2 = 6 -> choose a token
+  await p.waitForFunction(() => { const g = __ludo.game(); return !g.pending && g.shown.phase === 'move'; }, null, { timeout: 15000 });
+  const pos = await p.evaluate(() => __ludo.legalPositions()); await p.mouse.click(pos[0].x, pos[0].y);
+  await ready(); const a2 = await info();
+  ok('after a second 6 + move, dice ready again (sixes=2, "Roll again!")', a2.turn === 0 && a2.sixes === 2 && /Roll again/.test(a2.status), JSON.stringify(a2));
+  await p.click('.pcard.turn .diceholder', { force: true });                                          // roll #3 = 6 -> forfeits
+  await p.waitForFunction(() => __ludo.state().turn !== 0, null, { timeout: 15000 });
+  ok('three sixes in a row forfeit the turn (turn passed to bots)', true);
+  await ready(60000); const a3 = await info();
+  ok('dice becomes clickable again on the next human turn after triple six', a3.turn === 0 && a3.phase === 'roll', JSON.stringify(a3));
+  // no valid move: fresh game, forced 3 with everything in base
+  await p.reload(); await p.waitForSelector('#mAI'); await p.click('#mAI'); await p.click('#go'); await p.waitForSelector('#cv');
+  await p.evaluate(() => { __ludo.setSpeed(0.2); __ludo.force([3]); });
+  await ready(); await p.click('.pcard.turn .diceholder', { force: true });
+  await p.waitForFunction(() => __ludo.state().turn !== 0, null, { timeout: 15000 }); await ready(60000);
+  ok('no-valid-move roll passes the turn and dice recovers', (await info()).turn === 0);
+  await ctx.close();
+}
 /* 1. menu + AI game full run */
-if (ONLY !== 'online') {
+if (!ONLY) {
   const ctx = await b.newContext({ viewport: { width: 1000, height: 820 } }); const p = await ctx.newPage(); watch(p, 'ai');
   await p.goto(URL, { waitUntil: 'domcontentloaded' }); await p.waitForSelector('#mAI');
   await p.screenshot({ path: SHOTS + '01-menu.png' });
@@ -31,7 +59,7 @@ if (ONLY !== 'online') {
   let turns = 0;
   for (let i = 0; i < 900 && turns < 40; i++) {
     const st = await p.evaluate(() => { const g = __ludo.game(); const s = g.shown; return { mine: g.mine.has(s.turn), ph: s.phase, pend: g.pending, over: s.over }; });
-    if (st.mine && !st.pend && st.ph === 'roll') { await p.click('#dice', { force: true }); turns++; if (turns === 18) { await p.waitForTimeout(1200); await p.screenshot({ path: SHOTS + '03-gameplay-desktop.png' }); } }
+    if (st.mine && !st.pend && st.ph === 'roll') { await p.click('.pcard.turn .diceholder', { force: true }); turns++; if (turns === 18) { await p.waitForTimeout(1200); await p.screenshot({ path: SHOTS + '03-gameplay-desktop.png' }); } }
     else if (st.mine && !st.pend && st.ph === 'move') { const pos = await p.evaluate(() => __ludo.legalPositions()); if (pos.length) await p.mouse.click(pos[0].x, pos[0].y); }
     await p.waitForTimeout(120);
   }
@@ -43,7 +71,7 @@ if (ONLY !== 'online') {
   await ctx.close();
 }
 /* 2. AI vs AI full game to completion */
-if (ONLY !== 'online') {
+if (!ONLY) {
   const ctx = await b.newContext({ viewport: { width: 900, height: 800 } }); const p = await ctx.newPage(); watch(p, 'auto');
   await p.goto(URL); await p.waitForSelector('#mAI');
   await p.evaluate(() => __ludo.startAuto(4, true));
@@ -54,7 +82,7 @@ if (ONLY !== 'online') {
   await ctx.close();
 }
 /* 3. online: two contexts via #room= link */
-{
+if (!ONLY || ONLY === 'online') {
   const c1 = await b.newContext({ viewport: { width: 900, height: 820 } }), c2 = await b.newContext({ viewport: { width: 900, height: 820 } });
   const h = await c1.newPage(), g = await c2.newPage(); watch(h, 'host'); watch(g, 'guest');
   await h.goto(URL); await h.waitForSelector('#mOnline'); await h.evaluate(() => { const s = JSON.parse(localStorage.getItem('ludo-stats-v1') || '{}'); s.name = 'Atif'; localStorage.setItem('ludo-stats-v1', JSON.stringify(s)); });
@@ -69,7 +97,7 @@ if (ONLY !== 'online') {
   await h.evaluate(() => __ludo.setSpeed(0.2)); await g.evaluate(() => __ludo.setSpeed(0.2));
   const snap = (p) => p.evaluate(() => { const s = __ludo.state(); return JSON.stringify({ t: s.tokens, turn: s.turn, mv: s.moves, d: s.dice }); });
   const drive = async (p) => { const st = await p.evaluate(() => { const gg = __ludo.game(); const s = gg.shown; return { mine: gg.mine.has(s.turn), ph: s.phase, pend: gg.pending }; });
-    if (st.mine && !st.pend && st.ph === 'roll') await p.click('#dice', { force: true });
+    if (st.mine && !st.pend && st.ph === 'roll') await p.click('.pcard.turn .diceholder', { force: true });
     else if (st.mine && !st.pend && st.ph === 'move') { const pos = await p.evaluate(() => __ludo.legalPositions()); if (pos.length) await p.mouse.click(pos[0].x, pos[0].y); } };
   const until = async (seat) => { for (let i = 0; i < 600; i++) { await drive(h); await drive(g); await h.waitForTimeout(120); if (await h.evaluate((k) => __ludo.state().tokens[k].some((p) => p > 0), seat)) return true; } return false; };
   const moved = await until(0);
