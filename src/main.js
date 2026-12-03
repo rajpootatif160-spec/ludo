@@ -25,16 +25,24 @@ const later = (fn, ms) => { const t = setTimeout(fn, ms); timers.push(t); return
 
 /* ---------------------------------------------------------------- chrome */
 function topbar(showBack) {
+  const online = !!(net && (net.role === 'host' || net.role === 'guest'));
   const t = h(`<div class="top ${showBack ? 'slim' : ''}"><div class="brand" id="brand"><i><b style="background:${HEX[0]}"></b><b style="background:${HEX[1]}"></b><b style="background:${HEX[3]}"></b><b style="background:${HEX[2]}"></b></i>Ludo Party</div>
-  <div class="r">${showBack ? '<button class="icon" id="back" title="Menu">☰</button>' : ''}<button class="icon ${isMusic() ? '' : 'off'}" id="music" title="Music">🎵</button><button class="icon" id="mute" title="Sound effects">${isMuted() ? '🔇' : '🔊'}</button></div></div>`);
+  <div class="r">${showBack ? '<button class="icon" id="back" title="Menu">☰</button>' : ''}${online ? '<button class="icon" id="chat" title="Chat">💬<span class="badge" id="chatBadge" hidden>0</span></button><button class="icon off" id="mic" title="Microphone">🎤</button>' : ''}<button class="icon ${isMusic() ? '' : 'off'}" id="music" title="Music">🎵</button><button class="icon" id="mute" title="Sound effects">${isMuted() ? '🔇' : '🔊'}</button></div></div>`);
   t.querySelector('#brand').onclick = () => { if (!G || confirm('Leave this game?')) goHome(); };
   const b = t.querySelector('#back'); if (b) b.onclick = () => { if (confirm('Leave this game?')) goHome(); };
   t.querySelector('#mute').onclick = (e) => { unlock(); setMuted(!isMuted()); e.currentTarget.textContent = isMuted() ? '🔇' : '🔊'; sfx.click(); };
   t.querySelector('#music').onclick = (e) => { unlock(); setMusic(!isMusic()); e.currentTarget.classList.toggle('off', !isMusic()); toast(isMusic() ? 'Music on 🎵' : 'Music off', 1200); };
+  if (online) {
+    t.querySelector('#chat').onclick = () => { unlock(); sfx.click(); toggleChat(true); };
+    t.querySelector('#mic').onclick = () => { unlock(); toggleMic(); };
+    later(() => { updateChatBadge(); updateMicBtn(); }, 0);
+  }
   return t;
 }
 function teardown() {
   timers.forEach(clearTimeout); timers = [];
+  stopVoice();
+  document.getElementById('chatPanel')?.remove();
   if (net) { try { net.peer?.destroy(); } catch { } net = null; }
   G = null; document.querySelectorAll('.overlay,.confetti').forEach((e) => e.remove());
   if (raf) cancelAnimationFrame(raf); raf = 0;
@@ -273,26 +281,27 @@ async function rollDice(g, v, col) {
 const AV = ['🦊', '🐯', '🐼', '🦄'];
 function buildGameUI() {
   app.replaceChildren(topbar(true));
-  app.append(h(`<div class="arena">${[0, 1, 2, 3].map((c) => `<div class="pcard c${c} ${G.state.active.includes(c) ? '' : 'off'}" id="pc${c}" style="--c:${HEX[c]};--d:${DARK[c]}"><div class="av">${G.seats[c].type === 'bot' ? '🤖' : AV[c]}</div><div class="pi"><div class="pn"></div><div class="ph"></div><div class="pips"><i></i><i></i><i></i><i></i></div></div><div class="slot"><div class="diceholder idle" id="dice${c}" data-c="${c}">${diceHTML()}</div></div></div>`).join('')}
+  app.append(h(`<div class="arena">${[0, 1, 2, 3].map((c) => `<div class="pcard c${c} ${G.state.active.includes(c) ? '' : 'off'}" id="pc${c}" style="--c:${HEX[c]};--d:${DARK[c]}"><div class="av">${G.seats[c].type === 'bot' ? '🤖' : AV[c]}</div><span class="mico">🎤</span><div class="pi"><div class="pn"></div><div class="ph"></div><div class="pips"><i></i><i></i><i></i><i></i></div></div><div class="slot"><div class="diceholder idle" id="dice${c}" data-c="${c}">${diceHTML()}</div></div></div>`).join('')}
   <div class="boardwrap"><canvas id="cv"></canvas></div></div>`));
   $('#cv').addEventListener('pointerdown', onBoardTap);
   document.querySelectorAll('.diceholder, .pcard').forEach((el) => {
     el.addEventListener('pointerdown', onDicePointer, { passive: false });
   });
   new ResizeObserver(() => sizeCanvas()).observe($('.boardwrap')); sizeCanvas(); [0, 1, 2, 3].forEach((c) => setCube(1, c));
+  if (net && (net.role === 'host' || net.role === 'guest')) { ensureChatPanel(); later(ensureVoiceMesh, 400); }
 }
 function myTurn(s = G.shown) { return G && !G.ended && G.mine.has(s.turn) && G.seats[s.turn].type === 'human' && !G.pending; }
 function onDicePointer(ev) {
   if (ev.button && ev.button !== 0) return;
   // The card is also a roll target; don't steal token-area clicks or UI buttons.
-  if (ev.target.closest('.icon, a, button') && !ev.target.closest('.diceholder')) return;
+  if (ev.target.closest('.icon, a, button, .chatPanel, .bub') && !ev.target.closest('.diceholder')) return;
   const can = G && !G.ended && (myTurn() && G.shown.phase === 'roll' || (G.pending && G.state.phase === 'roll' && G.mine.has(G.state.turn) && G.seats[G.state.turn].type === 'human'));
   if (!can) return;
   ev.preventDefault(); ev.stopPropagation();
   act({ t: 'roll' });
 }
 function refreshUI(rollingNow) {
-  if (!G) return; const s = G.shown; if (!$('#dice0')) return;
+  if (!G) return; const s = G.shown; if (!$('#dice0')) return; paintVoiceUi();
   const mine = myTurn(s);
   for (const c of [0, 1, 2, 3]) {
     const el = $(`#pc${c}`); if (!el || !s.active.includes(c)) continue; const seat = G.seats[c];
@@ -479,6 +488,188 @@ function rematch(g) {
   else startGame({ mode: g.mode, seats, mine: [...g.mine], level: g.level, state: st });
 }
 
+
+/* ---------------------------------------------------------------- chat + voice (online only) */
+const PRESETS = ['Nice!', 'Hurry up', 'GG', 'Good luck', 'Unlucky', 'Wow!', '😂', '🔥', '👏', '🎉'];
+const mySeat = () => (G && G.you != null ? G.you : (net?.role === 'host' ? 0 : -1));
+function sendNet(m) { if (!net) return; if (net.role === 'host') broadcast(m); else if (net.conn?.open) net.conn.send(m); }
+function updateChatBadge() {
+  const b = document.getElementById('chatBadge'); if (!b) return;
+  const n = net?.unread || 0; b.hidden = n < 1; b.textContent = n > 9 ? '9+' : n;
+}
+function ensureChatPanel() {
+  if (document.getElementById('chatPanel')) return document.getElementById('chatPanel');
+  const el = h(`<div class="chatPanel" id="chatPanel"><div class="chatHead">Chat <button type="button" id="chatX" aria-label="Close">✕</button></div>
+    <div class="chatLog" id="chatLog"></div>
+    <div class="chatPresets">${PRESETS.map((p) => `<button type="button" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div>
+    <form class="chatForm" id="chatForm"><input id="chatInp" maxlength="160" placeholder="Message…" autocomplete="off"><button type="submit">Send</button></form></div>`);
+  document.body.append(el);
+  el.querySelector('#chatX').onclick = () => toggleChat(false);
+  el.querySelectorAll('.chatPresets button').forEach((b) => b.onclick = () => sendChat(b.dataset.p));
+  el.querySelector('#chatForm').onsubmit = (e) => { e.preventDefault(); const i = $('#chatInp'); sendChat(i.value); i.value = ''; };
+  return el;
+}
+function toggleChat(open) {
+  const el = ensureChatPanel();
+  const on = open ?? !el.classList.contains('open');
+  el.classList.toggle('open', on);
+  if (on) { net.unread = 0; updateChatBadge(); renderChat(); later(() => $('#chatInp')?.focus(), 50); }
+}
+function renderChat() {
+  const log = document.getElementById('chatLog'); if (!log || !net) return;
+  const me = mySeat();
+  log.innerHTML = (net.chat || []).map((m) => `<div class="chatLine ${m.from === me ? 'me' : ''}"><b>${esc(m.name || NAMES[m.from] || 'Player')}</b>${esc(m.text)}</div>`).join('');
+  log.scrollTop = log.scrollHeight;
+}
+function sendChat(text) {
+  text = String(text || '').trim().slice(0, 160); if (!text || !net) return;
+  const msg = { t: 'chat', from: mySeat(), name: myName(), text };
+  receiveChat(msg);
+  sendNet(msg);
+}
+function receiveChat(msg) {
+  if (!net) return;
+  net.chat = net.chat || [];
+  net.chat.push({ from: msg.from, name: msg.name, text: String(msg.text || '').slice(0, 160), at: Date.now() });
+  if (net.chat.length > 80) net.chat.shift();
+  const open = document.getElementById('chatPanel')?.classList.contains('open');
+  if (!open && msg.from !== mySeat()) net.unread = (net.unread || 0) + 1;
+  renderChat(); showBubble(msg.from, msg.text); updateChatBadge();
+  if (msg.from !== mySeat()) sfx.click();
+}
+function showBubble(seat, text) {
+  const card = document.getElementById('pc' + seat);
+  if (!card) return;
+  card.querySelector('.bub')?.remove();
+  const b = h(`<div class="bub">${esc(text)}</div>`);
+  card.append(b); later(() => b.remove(), 3500);
+}
+function onHostChat(m, fromConn) {
+  receiveChat(m);
+  net.conns?.forEach((c) => { if (c && c !== fromConn) sendTo(c, m); });
+}
+function updateMicBtn() {
+  const b = document.getElementById('mic'); if (!b) return;
+  b.classList.toggle('off', !net?.micOn); b.classList.toggle('live', !!net?.micOn);
+  b.textContent = net?.micOn ? '🎤' : '🎤';
+  b.title = net?.micOn ? 'Mute microphone' : 'Turn on microphone';
+}
+function paintVoiceUi() {
+  if (!G || !net) return;
+  for (const c of [0, 1, 2, 3]) {
+    const el = document.getElementById('pc' + c); if (!el) continue;
+    el.classList.toggle('micOn', !!(net.micFlags && net.micFlags[c]));
+    el.classList.toggle('talking', !!(net.speaking && net.speaking[c]));
+  }
+  updateMicBtn();
+}
+function seatForPeer(id) {
+  const ids = net?.peerIds || {};
+  const k = Object.keys(ids).find((s) => ids[s] === id);
+  return k == null ? -1 : +k;
+}
+function emptyAudio() {
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const dest = ac.createMediaStreamDestination();
+    const osc = ac.createOscillator(), g = ac.createGain(); g.gain.value = 0;
+    osc.connect(g).connect(dest); osc.start();
+    return dest.stream;
+  } catch { return undefined; }
+}
+function wirePeerMedia(peer) {
+  if (!peer || peer._ludoMedia) return; peer._ludoMedia = true;
+  peer.on('call', (call) => {
+    try { call.answer(net.localStream || emptyAudio()); } catch { try { call.answer(); } catch { } }
+    hookCall(call, seatForPeer(call.peer));
+  });
+}
+function hookCall(call, seat) {
+  if (!net || seat < 0) return;
+  net.calls = net.calls || {}; net.calls[seat] = call;
+  call.on('stream', (stream) => { net.remotes = net.remotes || {}; net.remotes[seat] = stream; playRemote(seat, stream); watchSpeaking(seat, stream); });
+  call.on('close', () => { stopRemote(seat); if (net?.calls) delete net.calls[seat]; });
+  call.on('error', () => { stopRemote(seat); });
+}
+function playRemote(seat, stream) {
+  let a = document.getElementById('voice-' + seat);
+  if (!a) { a = document.createElement('audio'); a.id = 'voice-' + seat; a.autoplay = true; a.playsInline = true; a.setAttribute('playsinline', ''); a.style.display = 'none'; document.body.append(a); }
+  a.srcObject = stream; a.play().catch(() => { });
+}
+function stopRemote(seat) {
+  const a = document.getElementById('voice-' + seat);
+  if (a) { a.srcObject = null; a.remove(); }
+  if (net?.remotes) delete net.remotes[seat];
+}
+function watchSpeaking(seat, stream) {
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const src = ac.createMediaStreamSource(stream); const an = ac.createAnalyser(); an.fftSize = 512; src.connect(an);
+    const data = new Uint8Array(an.fftSize);
+    const loop = () => {
+      if (!net || !(net.remotes?.[seat] || (seat === mySeat() && net.micOn))) return;
+      an.getByteTimeDomainData(data);
+      let sum = 0; for (const v of data) { const x = (v - 128) / 128; sum += x * x; }
+      const on = Math.sqrt(sum / data.length) > 0.045;
+      net.speaking = net.speaking || {};
+      if (net.speaking[seat] !== on) { net.speaking[seat] = on; document.getElementById('pc' + seat)?.classList.toggle('talking', on); }
+      requestAnimationFrame(loop);
+    };
+    loop();
+  } catch { }
+}
+function ensureVoiceMesh() {
+  if (!net?.peer || !net.peerIds) return;
+  const me = mySeat(); if (me < 0) return;
+  net.calls = net.calls || {};
+  for (const [seat, id] of Object.entries(net.peerIds)) {
+    const s = +seat; if (s === me || !id) continue;
+    if (s > me && !net.calls[s]) {
+      try { hookCall(net.peer.call(id, net.localStream || emptyAudio()), s); } catch { }
+    } else if (net.calls[s] && net.localStream) {
+      const track = net.localStream.getAudioTracks()[0];
+      const sender = net.calls[s].peerConnection?.getSenders()?.find((x) => !x.track || x.track.kind === 'audio');
+      if (sender && track) sender.replaceTrack(track).catch(() => { });
+    }
+  }
+}
+function broadcastPeers() {
+  if (!net || net.role !== 'host') return;
+  net.peerIds = net.peerIds || { 0: net.id };
+  const m = { t: 'peers', ids: { ...net.peerIds } };
+  broadcast(m);
+}
+async function toggleMic() {
+  if (!net) return;
+  if (net.micOn) {
+    net.localStream?.getTracks().forEach((t) => t.stop()); net.localStream = null; net.micOn = false;
+    Object.values(net.calls || {}).forEach((call) => { try { call.peerConnection?.getSenders().forEach((s) => { if (s.track && s.track.kind === 'audio') s.replaceTrack(null); }); } catch { } });
+    announceVoice(false); if (net.speaking) net.speaking[mySeat()] = false; paintVoiceUi(); return;
+  }
+  try { net.localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false }); }
+  catch { toast('Microphone permission denied. You can still use text chat and hear others.'); updateMicBtn(); return; }
+  net.micOn = true; ensureVoiceMesh(); announceVoice(true); watchSpeaking(mySeat(), net.localStream); paintVoiceUi();
+}
+function announceVoice(on) {
+  const m = { t: 'voice', seat: mySeat(), on: !!on };
+  receiveVoice(m); sendNet(m);
+}
+function receiveVoice(m) {
+  if (!net) return;
+  net.micFlags = net.micFlags || {}; net.micFlags[m.seat] = !!m.on;
+  paintVoiceUi();
+}
+function onHostVoice(m, fromConn) {
+  receiveVoice(m);
+  net.conns?.forEach((c) => { if (c && c !== fromConn) sendTo(c, m); });
+}
+function stopVoice() {
+  try { net?.localStream?.getTracks().forEach((t) => t.stop()); } catch { }
+  Object.values(net?.calls || {}).forEach((c) => { try { c.close(); } catch { } });
+  document.querySelectorAll('audio[id^="voice-"]').forEach((a) => { a.srcObject = null; a.remove(); });
+  if (net) { net.localStream = null; net.micOn = false; net.calls = {}; net.remotes = {}; }
+}
+
 /* ---------------------------------------------------------------- online (PeerJS) */
 const pubSeats = (seats) => seats.map((s) => ({ type: s.type, name: s.name }));
 const link = (id) => location.href.split('#')[0] + '#room=' + id;
@@ -490,7 +681,7 @@ function lobbyHTML(seats, you, isHost) {
 const GUEST_ORDER = [2, 1, 3];
 function hostRoom() {
   teardown(); const id = 'ludoparty-' + rid();
-  net = { role: 'host', id, conns: [null, null, null, null], seats: [{ type: 'human', name: myName() }, { type: 'open' }, { type: 'open' }, { type: 'open' }], fill: true, started: false };
+  net = { role: 'host', id, conns: [null, null, null, null], seats: [{ type: 'human', name: myName() }, { type: 'open' }, { type: 'open' }, { type: 'open' }], fill: true, started: false, chat: [], unread: 0, peerIds: { 0: id }, calls: {}, remotes: {}, micOn: false, micFlags: {} };
   app.replaceChildren(topbar());
   app.append(h(`<div class="home"><div class="card"><h2 style="margin:0 0 4px;text-align:center">🔗 Play with Friends</h2><p class="net">Send this link to your friends (up to 3). They join instantly, no sign-up.</p>
   <div class="link"><input id="lnk" readonly value="Creating link…"><button class="btn sm" id="copy" disabled>Copy</button></div>
@@ -503,7 +694,7 @@ function hostRoom() {
   net.renderSeats = renderSeats; renderSeats();
   $('#cancel').onclick = goHome; $('#fill').onchange = (e) => net.fill = e.target.checked;
   $('#start').onclick = hostStart;
-  const peer = new Peer(id, { debug: 0 }); net.peer = peer;
+  const peer = new Peer(id, { debug: 0 }); net.peer = peer; wirePeerMedia(peer);
   peer.on('open', () => {
     const L = link(id); $('#lnk').value = L; $('#copy').disabled = false; $('#lobbyState').textContent = 'Waiting for friends to join…'; $('#ld').className = 'pulse';
     $('#copy').onclick = async () => { try { await navigator.clipboard.writeText(L); } catch { $('#lnk').select(); document.execCommand('copy'); } toast('Link copied!'); };
@@ -523,12 +714,16 @@ function hostWire(c) {
         const i = net.seats.findIndex((s, k) => net.keys?.[k] && net.keys[k] === m.key && s.type === 'bot');
         if (i < 0) return sendTo(c, { t: 'full' });
         seat = i; net.conns[i] = c; net.seats[i] = { type: 'human', name: net.names[i] }; if (G) G.seats[i] = net.seats[i];
-        sendTo(c, { t: 'start', state: G.state, seats: pubSeats(net.seats), you: i }); lobbyBroadcast(); toast(`${net.names[i]} is back`); if (G) refreshUI(); return;
+        net.peerIds = net.peerIds || { 0: net.id }; net.peerIds[i] = m.peerId || c.peer;
+        sendTo(c, { t: 'start', state: G.state, seats: pubSeats(net.seats), you: i, peers: net.peerIds }); lobbyBroadcast(); broadcastPeers(); toast(`${net.names[i]} is back`); if (G) refreshUI(); return;
       }
       const i = GUEST_ORDER.find((k) => net.seats[k].type === 'open'); if (i == null) return sendTo(c, { t: 'full' });
-      seat = i; net.conns[i] = c; net.seats[i] = { type: 'human', name }; net.keys = net.keys || []; net.keys[i] = m.key; lobbyBroadcast();
+      seat = i; net.conns[i] = c; net.seats[i] = { type: 'human', name }; net.keys = net.keys || []; net.keys[i] = m.key;
+      net.peerIds = net.peerIds || { 0: net.id }; net.peerIds[i] = m.peerId || c.peer; lobbyBroadcast(); broadcastPeers();
       const l = $('#lobbyState'); if (l) l.textContent = `${name} joined!`; sfx.click();
     } else if (m.t === 'act' && net.started && G && seat >= 0 && G.state.turn === seat && G.seats[seat].type === 'human' && !G.pending) authApply(m.a);
+    else if (m.t === 'chat') onHostChat(m, c);
+    else if (m.t === 'voice') onHostVoice(m, c);
   });
   const lost = () => {
     if (seat < 0 || net.conns[seat] !== c) return; net.conns[seat] = null; const nm = net.seats[seat].name;
@@ -542,16 +737,17 @@ function hostStart() {
   if (seats.filter((s) => s.type !== 'none').length < 2) return toast('Need at least 2 players');
   net.started = true; net.names = seats.map((s) => s.name); net.seats = seats;
   const st = E.newGame(seats.map((s, i) => s.type !== 'none' ? i : -1).filter((i) => i >= 0));
-  net.conns.forEach((c, i) => c && sendTo(c, { t: 'start', state: st, seats: pubSeats(seats), you: i }));
-  startGame({ mode: 'online', seats, mine: [0], role: 'host', state: st, you: 0 });
+  net.peerIds = net.peerIds || { 0: net.id };
+  net.conns.forEach((c, i) => c && sendTo(c, { t: 'start', state: st, seats: pubSeats(seats), you: i, peers: net.peerIds }));
+  startGame({ mode: 'online', seats, mine: [0], role: 'host', state: st, you: 0 }); later(() => { broadcastPeers(); ensureVoiceMesh(); }, 300);
 }
 function joinRoom(id) {
   teardown(); const key = sessionStorage.getItem('ludo-key') || rid(); sessionStorage.setItem('ludo-key', key);
-  net = { role: 'guest', id, tries: 0, key };
+  net = { role: 'guest', id, tries: 0, key, chat: [], unread: 0, peerIds: {}, calls: {}, remotes: {}, micOn: false, micFlags: {} };
   app.replaceChildren(topbar());
   app.append(h(`<div class="home"><div class="card"><h2 style="margin:0 0 4px;text-align:center">🎲 Joining game…</h2><div class="seats" id="seats"></div><div class="net"><span class="pulse wait" id="ld"></span><span id="lobbyState">Connecting to your friend…</span></div><button class="btn sec" id="cancel" style="margin-bottom:0">Cancel</button></div></div>`));
   $('#cancel').onclick = goHome;
-  const peer = new Peer({ debug: 0 }); net.peer = peer;
+  const peer = new Peer({ debug: 0 }); net.peer = peer; wirePeerMedia(peer);
   peer.on('open', connectGuest);
   peer.on('disconnected', () => { try { peer.reconnect(); } catch { } });
   peer.on('error', (e) => {
@@ -562,7 +758,7 @@ function joinRoom(id) {
 function setLobby(st, msg) { const l = $('#lobbyState'); if (l) l.textContent = msg; const d = $('#ld'); if (d) d.className = 'pulse ' + (st === 'ok' ? '' : st); }
 function connectGuest() {
   if (!net || net.role !== 'guest' || net.conn?.open) return; const c = net.peer.connect(net.id, { reliable: true }); net.conn = c;
-  c.on('open', () => { net.tries = 0; c.send({ t: 'hello', name: myName(), key: net.key }); setLobby('ok', 'Connected. Waiting for the host to start…'); });
+  c.on('open', () => { net.tries = 0; c.send({ t: 'hello', name: myName(), key: net.key, peerId: net.peer.id }); setLobby('ok', 'Connected. Waiting for the host to start…'); });
   c.on('data', guestMsg);
   const lost = () => {
     if (net?.conn !== c) return;
@@ -582,16 +778,21 @@ function guestMsg(m) {
   else if (m.t === 'full') { net.hostGone = true; setLobby('off', 'Sorry, this game is full or already started.'); }
   else if (m.t === 'start') {
     document.getElementById('hostleft')?.remove();
+    if (m.peers) net.peerIds = m.peers;
     startGame({ mode: 'online', seats: m.seats, mine: [m.you], role: 'guest', state: m.state, you: m.you });
+    later(ensureVoiceMesh, 400);
   } else if (m.t === 'seats' && G) { G.seats = m.seats; refreshUI(); }
   else if (m.t === 'upd' && G) { G.seats = m.seats; enqueue(m.ev, m.state); }
+  else if (m.t === 'chat') { if (m.from !== mySeat()) receiveChat(m); }
+  else if (m.t === 'voice') { if (m.seat !== mySeat()) receiveVoice(m); }
+  else if (m.t === 'peers') { net.peerIds = m.ids || net.peerIds; later(ensureVoiceMesh, 200); }
 }
 
 /* ---------------------------------------------------------------- boot + test hooks */
 window.__ludo = {
   game: () => G, force: (a) => { if (window.__LUDO_TEST) G.forced = [...a]; }, state: () => G && G.state, shown: () => G && G.shown, setSpeed: (v) => { SPEED = v; }, legalPositions, net: () => net, rollDie: E.rollDie, visibleFace, async uiRoll(col = 0) { const v = E.rollDie(); const g = G; await rollDice(g, v, col); const el = document.querySelector(`#dice${col} .cube`); return { value: v, data: +el.dataset.face, visible: visibleFace(el) }; }, faceOf: (c) => { const el = document.querySelector(`#dice${c} .cube`); return { data: el && +el.dataset.face, visible: visibleFace(el) }; },
   startAuto(n = 4, fast = true, level = 1) { if (fast) SPEED = 0.003; const act = { 2: [0, 2], 3: [0, 1, 2], 4: [0, 1, 2, 3] }[n]; startGame({ mode: 'ai', seats: [0, 1, 2, 3].map((c) => act.includes(c) ? { type: 'bot', name: 'Bot ' + NAMES[c] } : { type: 'none' }), mine: [], level }); },
-  lobbySeats: () => net?.seats, engine: E,
+  lobbySeats: () => net?.seats, engine: E, sendChat, chatLog: () => net?.chat || [], toggleChat, toggleMic, voice: () => ({ mic: !!net?.micOn, remotes: Object.keys(net?.remotes || {}), flags: { ...(net?.micFlags || {}) }, peerIds: { ...(net?.peerIds || {}) } }),
 };
 window.addEventListener('pagehide', () => { try { net?.peer?.destroy(); } catch { } });
 const m = location.hash.match(/room=([\w-]+)/);

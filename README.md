@@ -6,7 +6,7 @@ Classic Ludo in the browser: play bots, pass-and-play, or send a link to play on
 
 ## Features
 - Classic rules: 4 colours, 6 to leave base, extra turn on 6 (three 6s in a row forfeits), capture = back to base + extra turn, safe squares (starts + stars), home column, exact roll to finish, extra turn on reaching home, finishing order / rankings.
-- Modes: vs bots (2-4 players, Easy/Smart AI), local pass-and-play (2-4), online with friends via PeerJS (`#room=<id>` link, host-authoritative, lobby, empty seats filled by bots, a dropped player is replaced by a bot and can reclaim the seat).
+- Modes: vs bots (2-4 players, Easy/Smart AI), local pass-and-play (2-4, mix humans and bots), online with friends via PeerJS (`#room=<id>` link, host-authoritative, lobby, empty seats filled by bots, a dropped player is replaced by a bot and can reclaim the seat).
 - Canvas board, hopping token animation, 3D CSS dice, glowing movable tokens, WebAudio sounds with mute, responsive/touch, win screen with confetti, on-device stats (localStorage).
 
 ## Dev

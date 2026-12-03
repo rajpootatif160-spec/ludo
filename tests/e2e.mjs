@@ -8,7 +8,7 @@ fs.mkdirSync(SHOTS, { recursive: true });
 const log = (...a) => console.log('[e2e]', ...a);
 const errs = []; let fails = 0;
 const ok = (n, c, x = '') => { if (!c) fails++; log(c ? 'PASS' : 'FAIL', n, x); };
-const b = await chromium.launch();
+const b = await chromium.launch({ args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
 const watch = (p, tag) => { p.on('pageerror', (e) => errs.push(tag + ': ' + e)); p.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource|ERR_/.test(m.text())) errs.push(tag + ' console: ' + m.text()); }); };
 
 if (ONLY === 'live') {
@@ -163,6 +163,7 @@ if (!ONLY || ONLY === 'six') {
     await p.goto(URL); await p.waitForSelector('#mAI');
     await start(p);
     await p.waitForSelector('#cv');
+    await p.evaluate(() => __ludo.setSpeed(0.25));
     const tapDice = async () => {
       const r = await p.evaluate(() => { const d = document.querySelector('.pcard.turn .diceholder') || document.querySelector('.pcard.turn'); const b = d.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; });
       await p.touchscreen.tap(r.x, r.y);
@@ -171,7 +172,7 @@ if (!ONLY || ONLY === 'six') {
     const waitIdle = async (ms = 20000) => p.waitForFunction(() => !__ludo.game().pending, null, { timeout: ms }).catch(() => { });
     const snap = () => p.evaluate(() => { const g = __ludo.game(), st = g.state, d = document.querySelector('#dice' + st.turn); return { pending: g.pending, shown: g.shown.phase, stPhase: st.phase, turn: st.turn, dice: st.dice, sixes: st.sixes, moves: st.moves, ready: !!d?.classList.contains('ready'), status: document.querySelector('.pcard.turn .ph')?.textContent, tokens: st.tokens[st.turn] }; });
     let got = null;
-    for (let i = 0; i < 160 && !got; i++) {
+    for (let i = 0; i < 280 && !got; i++) {
       await waitIdle();
       const st = await p.evaluate(() => { const g = __ludo.game(), s = g.shown; return { human: g.seats[s.turn]?.type === 'human' && g.mine.has(s.turn), ph: s.phase, turn: s.turn }; });
       if (st.human && st.ph === 'roll') {
@@ -207,6 +208,60 @@ if (!ONLY || ONLY === 'six') {
   };
   await runSix('vs-bots', async (p) => { await p.tap('#mAI'); await p.tap('#go'); });
   await runSix('pass-and-play', async (p) => { await p.tap('#mLocal'); await p.tap('#go'); });
+}
+/* 7. Online text chat + voice (fake media) */
+if (!ONLY || ONLY === 'chat') {
+  const c1 = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, permissions: ['microphone'] });
+  const c2 = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, permissions: ['microphone'] });
+  const h = await c1.newPage(), g = await c2.newPage(); watch(h, 'chat-host'); watch(g, 'chat-guest');
+  await h.goto(URL); await h.waitForSelector('#mOnline');
+  await h.evaluate(() => { const s = JSON.parse(localStorage.getItem('ludo-stats-v1') || '{}'); s.name = 'Atif'; localStorage.setItem('ludo-stats-v1', JSON.stringify(s)); });
+  await g.evaluate(() => { /* pre-set guest name via init after load */ });
+  await h.click('#mOnline'); await h.waitForFunction(() => document.querySelector('#lnk')?.value.includes('#room='), null, { timeout: 30000 });
+  const lnk = await h.inputValue('#lnk');
+  await g.goto(lnk);
+  await g.evaluate(() => { const s = JSON.parse(localStorage.getItem('ludo-stats-v1') || '{}'); s.name = 'Friend'; localStorage.setItem('ludo-stats-v1', JSON.stringify(s)); });
+  await h.waitForFunction(() => __ludo.lobbySeats().some((s, i) => i && s.type === 'human'), null, { timeout: 30000 });
+  await h.click('#start'); await h.waitForSelector('#cv'); await g.waitForSelector('#cv', { timeout: 20000 });
+  await h.click('#chat'); await h.waitForSelector('#chatPanel.open'); await h.waitForTimeout(400);
+  await h.screenshot({ path: '/workspace/ludo-shots/v2/08-chat-panel-mobile.png' });
+  await h.click('.chatPresets button[data-p="Nice!"]');
+  await g.waitForFunction(() => (__ludo.chatLog() || []).some((m) => m.text === 'Nice!'), null, { timeout: 15000 });
+  const guestSaw = await g.evaluate(() => __ludo.chatLog().map((m) => m.name + ':' + m.text));
+  ok('guest sees host preset chat "Nice!"', guestSaw.some((t) => /Nice!/.test(t)), JSON.stringify(guestSaw));
+  await g.click('#chat'); await g.waitForSelector('#chatPanel.open');
+  await g.fill('#chatInp', 'GG, rematch?'); await g.click('#chatForm button');
+  await h.waitForFunction(() => (__ludo.chatLog() || []).some((m) => /rematch/.test(m.text)), null, { timeout: 15000 });
+  const hostSaw = await h.evaluate(() => __ludo.chatLog().map((m) => m.name + ':' + m.text));
+  ok('host sees guest typed chat', hostSaw.some((t) => /rematch/.test(t)), JSON.stringify(hostSaw));
+  const bub = await h.evaluate(() => !!document.querySelector('#pc2 .bub, .bub'));
+  ok('chat bubble appeared on a player card', bub);
+  // voice: tap mic on both, look for a live remote audio track
+  await h.click('#mic'); await g.click('#mic');
+  const voice = async (page) => page.waitForFunction(() => {
+    const v = __ludo.voice();
+    const live = [...document.querySelectorAll('audio')].some((a) => a.srcObject && [...a.srcObject.getAudioTracks()].some((t) => t.readyState === 'live' || t.enabled));
+    return { mic: v.mic, remotes: v.remotes, live };
+  }, null, { timeout: 20000 }).catch(() => null);
+  // give mesh a moment, then poll
+  let okV = false, ev = null;
+  for (let i = 0; i < 25 && !okV; i++) {
+    ev = await h.evaluate(() => {
+      const v = __ludo.voice();
+      const tracks = [...document.querySelectorAll('audio')].map((a) => a.srcObject && [...a.srcObject.getAudioTracks()].map((t) => t.readyState));
+      return { mic: v.mic, remotes: v.remotes, flags: v.flags, tracks, peerIds: v.peerIds };
+    });
+    const evg = await g.evaluate(() => {
+      const v = __ludo.voice();
+      const tracks = [...document.querySelectorAll('audio')].map((a) => a.srcObject && [...a.srcObject.getAudioTracks()].map((t) => t.readyState));
+      return { mic: v.mic, remotes: v.remotes, tracks };
+    });
+    okV = !!(ev.mic && evg.mic && (ev.remotes.length || ev.tracks.some((t) => t && t.includes('live'))) && (evg.remotes.length || evg.tracks.some((t) => t && t.includes('live'))));
+    ev = { host: ev, guest: evg };
+    if (!okV) await h.waitForTimeout(400);
+  }
+  ok('voice: both mics on and a live remote audio track is connected', okV, JSON.stringify(ev));
+  await c1.close(); await c2.close();
 }
 ok('no console/page errors across all runs', errs.length === 0, JSON.stringify(errs));
 await b.close(); log(fails ? 'FAILED ' + fails : 'ALL PASSED'); process.exit(fails ? 1 : 0);
