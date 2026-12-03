@@ -15,7 +15,7 @@ if (ONLY === 'live') {
   const ctx = await b.newContext({ viewport: { width: 1000, height: 800 } }); const p = await ctx.newPage(); watch(p, 'live');
   const r = await p.goto(URL, { waitUntil: 'networkidle' }); await p.waitForSelector('#mAI');
   await p.screenshot({ path: SHOTS + 'live-menu.png' });
-  ok('live HTTP status 200', r.status() === 200, String(r.status())); ok('live menu visible', await p.isVisible('.hero'));
+  ok('live HTTP status 200', r.status() === 200, String(r.status())); ok('live menu visible', await p.isVisible('.logo'));
   ok('no console errors on live site', errs.length === 0, JSON.stringify(errs));
   await b.close(); process.exit(fails ? 1 : 0);
 }
